@@ -36,7 +36,8 @@ public enum PhoneProof {
       isPhone.withLock { $0 = data == reply }
       finished.signal()
     }
-    connection.start(queue: .global(qos: .utility))
+    // Not a global queue: its threads can all be blocked, like this one, and the reply would then come too late.
+    connection.start(queue: DispatchQueue(label: "app.nothering.phone-proof", qos: .utility))
     _ = finished.wait(timeout: .now() + timeout)
     return isPhone.withLock { $0 }
   }
