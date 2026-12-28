@@ -73,29 +73,51 @@ do {
 print("nothering: 127.0.0.1:\(port) -> iPhone via \(via)")
 
 var systemProxy: SystemProxy?
-if useSystemProxy {
-  do {
-    let proxy = try SystemProxy()
-    try proxy.enable(port: port)
-    systemProxy = proxy
-    print("nothering: system SOCKS proxy enabled on \(proxy.services.joined(separator: ", "))")
-  } catch {
-    fail("cannot set system proxy: \(error.localizedDescription)")
-  }
-}
 
+// Installed before the system proxy is touched: a signal must not end the process while services
+// point at the forwarder. The proxy is enabled on the same serial queue, so a signal during that
+// waits until it is done. The main queue wouldn't do: waiting for a Process runs its handlers.
+let signalQueue = DispatchQueue(label: "app.nothering.signals")
+let signalNumbers = [SIGINT, SIGTERM, SIGHUP]
+let signalsRegistered = DispatchGroup()
 var signalSources: [DispatchSourceSignal] = []
-for signalNumber in [SIGINT, SIGTERM, SIGHUP] {
-  signal(signalNumber, SIG_IGN)
-  let source = DispatchSource.makeSignalSource(signal: signalNumber, queue: .main)
+for signalNumber in signalNumbers {
+  let source = DispatchSource.makeSignalSource(signal: signalNumber, queue: signalQueue)
   source.setEventHandler {
-    systemProxy?.restore()
+    let failures = systemProxy?.restore() ?? []
     forwarder.stop()
-    print("\nnothering: stopped\(systemProxy == nil ? "" : ", system proxy restored")")
+    let restored = systemProxy != nil && failures.isEmpty
+    print("\nnothering: stopped\(restored ? ", system proxy restored" : "")")
+    if !failures.isEmpty {
+      fail("cannot restore system proxy:\n\(failures.joined(separator: "\n"))")
+    }
     exit(0)
   }
+  signalsRegistered.enter()
+  source.setRegistrationHandler { signalsRegistered.leave() }
   source.resume()
   signalSources.append(source)
+}
+// The default action stays until the sources are registered, or a signal in between would be lost.
+// Ending the process is still safe here, since nothing has been changed yet.
+signalsRegistered.wait()
+for signalNumber in signalNumbers {
+  signal(signalNumber, SIG_IGN)
+}
+// Ctrl-C also ends a program our output is piped to, and the next print must not kill us.
+signal(SIGPIPE, SIG_IGN)
+
+if useSystemProxy {
+  signalQueue.sync {
+    do {
+      let proxy = try SystemProxy()
+      try proxy.enable(port: port)
+      systemProxy = proxy
+      print("nothering: system SOCKS proxy enabled on \(proxy.services.joined(separator: ", "))")
+    } catch {
+      fail("cannot set system proxy: \(error.localizedDescription)")
+    }
+  }
 }
 
 // iOS drops idle hotspot clients while the phone is locked, and the phone's app stops its proxy
