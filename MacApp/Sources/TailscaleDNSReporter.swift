@@ -4,7 +4,8 @@ import PhoneLink
 
 /// Tells the proxy extension how Tailscale resolves names, which the extension can't find out from its
 /// sandbox. While capture is on, it asks Tailscale's command line tool once a minute and whenever macOS
-/// changes its DNS settings. If this stops, the extension soon treats the configuration as unknown.
+/// changes its DNS settings or the Wi-Fi network. If this stops, the extension soon treats the configuration
+/// as unknown.
 @MainActor
 final class TailscaleDNSReporter {
   static let shared = TailscaleDNSReporter()
@@ -46,15 +47,29 @@ final class TailscaleDNSReporter {
     reporting = Task {
       try? await Task.sleep(for: delay)
       while !Task.isCancelled {
-        // Taken first, so if they change while the tool runs, the extension refuses the result.
-        let entries = TailscaleResolver.shared.entries
-        let configuration = await TailscaleCLI.dnsConfiguration(under: entries)
-        let session = await Self.session()
-        // A change since then started a new report, and this one may describe the old settings.
-        guard !Task.isCancelled else { return }
-        // An empty message makes the extension forget what it knew.
-        try? session?.sendProviderMessage(configuration?.message ?? Data(), responseHandler: nil)
-        try? await Task.sleep(for: Self.interval)
+        var wasRefused = false
+        // The token comes first, so if anything changes while the tool runs, the extension refuses the result.
+        if let session = await Self.session(), let token = await Self.send(Data(), to: session) {
+          let configuration = await TailscaleCLI.dnsConfiguration(token: token)
+          guard !Task.isCancelled else { return }
+          let message = configuration?.message ?? TailscaleDNSConfiguration.unknownMessage
+          let currentToken = await Self.send(message, to: session)
+          wasRefused = currentToken != nil && currentToken != token
+        }
+        try? await Task.sleep(for: wasRefused ? Self.settlingTime : Self.interval)
+      }
+    }
+  }
+
+  /// Returns the extension's token, or nil if it can't be reached or is too old to have one.
+  private static func send(_ message: Data, to session: NETunnelProviderSession) async -> String? {
+    await withCheckedContinuation { continuation in
+      do {
+        try session.sendProviderMessage(message) { reply in
+          continuation.resume(returning: reply.map { String(decoding: $0, as: UTF8.self) })
+        }
+      } catch {
+        continuation.resume(returning: nil)
       }
     }
   }
@@ -74,7 +89,7 @@ private enum TailscaleCLI {
   ]
   private static let timeout: TimeInterval = 5
 
-  static func dnsConfiguration(under entries: DNSEntries) async -> TailscaleDNSConfiguration? {
+  static func dnsConfiguration(token: String) async -> TailscaleDNSConfiguration? {
     await withCheckedContinuation { continuation in
       DispatchQueue.global(qos: .utility).async {
         // The debug command prints only the DNS settings, not the whole network map.
@@ -87,8 +102,12 @@ private enum TailscaleCLI {
         else { return continuation.resume(returning: nil) }
         continuation.resume(
           returning: TailscaleDNSConfiguration(
-            dnsStatus: dnsStatus, dnsConfig: dnsConfig, dnsQuery: dnsQuery, status: status, entries: entries
-          )
+            dnsStatus: dnsStatus, dnsConfig: dnsConfig, dnsQuery: dnsQuery, status: status, token: token
+          ) { resolvers in
+            // Any other resolver may be out on the internet, and isn't the phone.
+            guard let wifi = TailscaleResolver.shared.wifiInterface(routingThrough: resolvers) else { return nil }
+            return resolvers.first { PhoneProof.isPhone(at: $0, over: wifi) }
+          }
         )
       }
     }

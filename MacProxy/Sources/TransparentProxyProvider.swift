@@ -58,8 +58,7 @@ final class TransparentProxyProvider: NETransparentProxyProvider, NEAppProxyUDPF
 
   /// The menu bar app sends what it learned about Tailscale's DNS configuration.
   override func handleAppMessage(_ messageData: Data, completionHandler: ((Data?) -> Void)? = nil) {
-    TailscaleResolver.shared.receive(messageData)
-    completionHandler?(nil)
+    completionHandler?(Data(TailscaleResolver.shared.receive(messageData).utf8))
   }
 
   override func handleNewFlow(_ flow: NEAppProxyFlow) -> Bool {

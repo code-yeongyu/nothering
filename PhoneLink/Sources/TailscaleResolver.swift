@@ -2,27 +2,6 @@ import Foundation
 import Network
 import SystemConfiguration
 
-/// The servers and match domains of each network service in the dynamic store. The app and the extension
-/// hear about changes separately, so comparing these tells whether both saw the same settings.
-public struct DNSEntries: Codable, Equatable, Sendable {
-  struct Service: Codable, Equatable {
-    let servers: Set<String>
-    let matchDomains: Set<String>
-  }
-
-  let services: [String: Service]
-
-  public init(_ services: [String: Any] = [:]) {
-    self.services = services.compactMapValues { service in
-      guard let service = service as? [String: Any] else { return nil }
-      return Service(
-        servers: Set(service["ServerAddresses"] as? [String] ?? []),
-        matchDomains: Set((service["SupplementalMatchDomains"] as? [String] ?? []).map(DNS.normalizedDomain))
-      )
-    }
-  }
-}
-
 /// What is known about Tailscale's resolver: the domains macOS sends to it, and how Tailscale resolves
 /// names. With MagicDNS on, macOS sends it every name, so being asked for one doesn't mean Tailscale
 /// answers it.
@@ -32,61 +11,76 @@ public struct TailscaleResolverState {
   /// Twice the app's refresh interval, so one missed refresh doesn't matter.
   private static let configurationLifetime: Duration = .seconds(120)
 
-  private(set) var entries = DNSEntries()
+  /// Stands for the DNS entries and Wi-Fi network as they are now. The app gets it before it asks Tailscale
+  /// and the phone, and sends it back with the answers.
+  private var token = UUID().uuidString
   private var matchDomains: [Data: Set<String>] = [:]
+  /// The DNS servers of each network service that has any besides Tailscale's, and the service's interface.
+  private var networks: [(servers: [String], interface: String?)] = []
+  private var wifi: (routers: Set<Data>, interface: String?) = ([], nil)
   private var configuration: (value: TailscaleDNSConfiguration, receivedAt: ContinuousClock.Instant)?
-  /// The Wi-Fi network's routers and interfaces while macOS marks it as expensive, as it does an iPhone's hotspot.
-  private var expensiveWiFi: (gateways: Set<Data>, interfaces: Set<String>)?
 
   public init() {}
 
-  /// Takes the DNS entries of the dynamic store, and forgets the configuration, which may belong to
-  /// the previous ones.
+  /// Takes the DNS, IPv4 and IPv6 entries of the dynamic store's network services. Only the last two name the
+  /// service's interface.
   public mutating func storeDidChange(_ services: [String: Any]) {
-    configuration = nil
-    entries = DNSEntries(services)
+    forget()
     matchDomains = [:]
-    for service in entries.services.values {
-      for server in service.servers {
-        guard let address = Self.address(server) else { continue }
-        matchDomains[address, default: []].formUnion(service.matchDomains)
+    networks = []
+    for (key, service) in services where key.hasSuffix("/DNS") {
+      guard let service = service as? [String: Any], let servers = service["ServerAddresses"] as? [String] else { continue }
+      let domains = (service["SupplementalMatchDomains"] as? [String] ?? []).map(DNS.normalizedDomain)
+      for address in servers.compactMap(Self.address) {
+        matchDomains[address, default: []].formUnion(domains)
       }
+      let networkServers = servers.filter { !Self.addresses.contains(Self.address($0)) }
+      guard !networkServers.isEmpty else { continue }
+      let interfaces = Set(["IPv4", "IPv6"].compactMap { family in
+        (services[key.dropLast("DNS".count) + family] as? [String: Any])?["InterfaceName"] as? String
+      })
+      networks.append((networkServers, interfaces.count == 1 ? interfaces.first : nil))
     }
   }
 
-  /// Takes the state of the Wi-Fi network. It counts from the next lookup on, so leaving a hotspot ends
-  /// what it allowed even if the next network has the same DNS entries.
-  public mutating func wifiDidChange(isExpensive: Bool, gateways: [String], interfaces: [String]) {
-    expensiveWiFi = isExpensive ? (Set(gateways.compactMap(Self.address)), Set(interfaces)) : nil
+  /// Takes any change of the Wi-Fi network, with no routers if it's gone. The next network can have the same
+  /// addresses as the phone's hotspot, so nothing learned before a change counts after it.
+  public mutating func wifiDidChange(routers: [String], interface: String?) {
+    forget()
+    wifi = (Set(routers.compactMap(Self.address)), interface)
   }
 
-  /// Takes a message from the app. The configuration is no longer known if the message can't be read, or
-  /// if the app asked Tailscale under other DNS entries than these: it may not have seen a change yet.
-  public mutating func receive(_ message: Data, at now: ContinuousClock.Instant) {
+  private mutating func forget() {
     configuration = nil
-    guard let received = TailscaleDNSConfiguration(message: message), received.entries == entries else { return }
-    configuration = (received, now)
+    token = UUID().uuidString
   }
 
-  /// The DNS servers of every network service but Tailscale's.
-  private var networkServers: [String] {
-    entries.services.values.flatMap(\.servers).filter { !Self.addresses.contains(Self.address($0)) }
+  /// Takes a message from the app and returns the current token, which an empty message only asks for. The
+  /// configuration is no longer known if the message can't be read, or if it has an older token: the app may
+  /// not have seen the change yet.
+  @discardableResult
+  public mutating func receive(_ message: Data, at now: ContinuousClock.Instant) -> String {
+    guard !message.isEmpty else { return token }
+    let received = TailscaleDNSConfiguration(message: message)
+    configuration = received.flatMap { $0.token == token ? ($0, now) : nil }
+    return token
   }
 
-  /// Whether `servers` are an iPhone's hotspot: one is in its 172.20.10.0/28, and all are routers of the
-  /// expensive Wi-Fi network. The address alone isn't enough, since any network can use that range. A
-  /// link-local address names its interface, which has to be the Wi-Fi one if it's there.
-  private func isHotspot(_ servers: [String]) -> Bool {
-    guard let expensiveWiFi else { return false }
-    let hasHotspotAddress = servers.contains { server in
-      guard let address = IPv4Address(server)?.rawValue else { return false }
-      return address.starts(with: [172, 20, 10]) && address[address.startIndex + 3] < 16
-    }
-    return hasHotspotAddress && servers.allSatisfy { server in
-      guard let address = Self.address(server), expensiveWiFi.gateways.contains(address) else { return false }
+  /// Whether `servers` are all routers of the Wi-Fi network. If a link-local address names its interface, that
+  /// has to be the Wi-Fi one.
+  func areWiFiRouters(_ servers: [String]) -> Bool {
+    !servers.isEmpty && servers.allSatisfy { server in
+      guard let address = Self.address(server), wifi.routers.contains(address) else { return false }
       guard let separator = server.firstIndex(of: "%") else { return true }
-      return expensiveWiFi.interfaces.contains(String(server[separator...].dropFirst()))
+      return server[separator...].dropFirst() == wifi.interface ?? ""
     }
+  }
+
+  /// Whether Wi-Fi is the only network with DNS servers, and they are its routers. Another network can have the
+  /// same addresses, so its servers can't be told from the phone, and may know names of their own.
+  private var usesOnlyWiFiRouters: Bool {
+    guard networks.count == 1, let network = networks.first, let interface = network.interface else { return false }
+    return interface == wifi.interface && areWiFiRouters(network.servers)
   }
 
   /// The raw address, without the interface of a link-local one.
@@ -95,12 +89,14 @@ public struct TailscaleResolverState {
   }
 
   /// The domains that need Tailscale's answer when `server` is its resolver and all other names only
-  /// pass through it to an iPhone's hotspot, the only network with DNS servers. Nil if that isn't so, or
+  /// pass through it to the phone's hotspot, the only network with DNS servers. Nil if that isn't so, or
   /// isn't known.
   public func ownDomains(of server: Data, at now: ContinuousClock.Instant) -> Set<String>? {
     guard Self.addresses.contains(server), let matchDomains = matchDomains[server], matchDomains.contains(""),
       let configuration, now - configuration.receivedAt < Self.configurationLifetime,
-      !configuration.value.hasDefaultResolvers, isHotspot(configuration.value.resolvers), isHotspot(networkServers)
+      !configuration.value.hasDefaultResolvers, let phone = configuration.value.phone,
+      configuration.value.resolvers.contains(phone), areWiFiRouters(configuration.value.resolvers),
+      usesOnlyWiFiRouters
     else { return nil }
     return configuration.value.domains.union(matchDomains).subtracting([""])
   }
@@ -109,17 +105,18 @@ public struct TailscaleResolverState {
 /// Keeps a `TailscaleResolverState` current for this process.
 public final class TailscaleResolver: @unchecked Sendable {
   public static let shared = TailscaleResolver()
-  private static let servicePattern = "State:/Network/Service/[^/]+/DNS"
+  private static let servicePattern = "State:/Network/Service/[^/]+/(DNS|IPv4|IPv6)"
 
   private let queue = DispatchQueue(label: "app.nothering.tailscale-resolver")
   private let wifiMonitor = NWPathMonitor(requiredInterfaceType: .wifi)
+  private var wifiInterface: NWInterface?
   private var store: SCDynamicStore?
   private var state = TailscaleResolverState()
   private var onChange: (@Sendable () -> Void)?
 
   /// Reads the store once and again whenever macOS reports a change, so a lookup never waits for it.
   /// If it can't be watched or read, nothing is known about the resolver. The Wi-Fi network isn't waited
-  /// for either: until its first update it doesn't count as a hotspot.
+  /// for either: until its first update it has no routers.
   private init() {
     // `shared` lives as long as the process, so the callback can hold it unretained.
     var context = SCDynamicStoreContext(
@@ -138,26 +135,29 @@ public final class TailscaleResolver: @unchecked Sendable {
       refresh()
     }
     wifiMonitor.pathUpdateHandler = { [weak self] path in
-      self?.state.wifiDidChange(
-        isExpensive: path.status == .satisfied && path.isExpensive,
-        gateways: path.gateways.compactMap { if case let .hostPort(host, _) = $0 { "\(host)" } else { nil } },
-        interfaces: path.availableInterfaces.map(\.name)
+      guard let self else { return }
+      let routers = path.status == .satisfied ? path.gateways : []
+      wifiInterface = path.availableInterfaces.first { $0.type == .wifi }
+      state.wifiDidChange(
+        routers: routers.compactMap { if case let .hostPort(host, _) = $0 { "\(host)" } else { nil } },
+        interface: wifiInterface?.name
       )
+      onChange?()
     }
     wifiMonitor.start(queue: queue)
   }
 
-  /// Calls `handler` on a private queue whenever macOS changes its DNS settings.
+  /// Calls `handler` on a private queue whenever macOS changes its DNS settings or the Wi-Fi network.
   public func observeChanges(_ handler: @escaping @Sendable () -> Void) {
     queue.sync { onChange = handler }
   }
 
-  /// The DNS entries as this process last saw them.
-  public var entries: DNSEntries {
-    queue.sync { state.entries }
+  /// The Wi-Fi interface if `servers` are all routers of its network, as this process last saw it.
+  public func wifiInterface(routingThrough servers: [String]) -> NWInterface? {
+    queue.sync { state.areWiFiRouters(servers) ? wifiInterface : nil }
   }
 
-  public func receive(_ message: Data) {
+  public func receive(_ message: Data) -> String {
     queue.sync { state.receive(message, at: .now) }
   }
 

@@ -5,7 +5,7 @@ import Foundation
 /// admin chose, so this comes from Tailscale's command line tool. The menu bar app runs that and sends
 /// the result to the sandboxed extension, which can't.
 public struct TailscaleDNSConfiguration: Codable, Equatable, Sendable {
-  private static let currentVersion = 4
+  private static let currentVersion = 5
 
   private let version: Int
   /// Whether Tailscale sends names outside `domains` to resolvers set for the tailnet.
@@ -14,14 +14,21 @@ public struct TailscaleDNSConfiguration: Codable, Equatable, Sendable {
   let resolvers: [String]
   /// The domains Tailscale answers or routes itself, normalized.
   let domains: Set<String>
-  /// The DNS entries the app saw before it asked Tailscale.
-  let entries: DNSEntries
+  /// The one of `resolvers` where Nothering on the phone answered, if any did.
+  let phone: String?
+  /// The extension's token from before the app asked Tailscale and the phone.
+  let token: String
+
+  /// The message for a configuration that isn't known.
+  public static let unknownMessage = Data("null".utf8)
 
   /// Reads the output of `tailscale dns status --json`, `tailscale debug localapi dns-config`,
   /// `tailscale dns query --json` for a name without a route, and `tailscale status --json`. Returns nil
   /// for anything that isn't fully understood, including a new DNS field, which could be a new way to
-  /// route names.
-  public init?(dnsStatus: Data, dnsConfig: Data, dnsQuery: Data, status: Data, entries: DNSEntries) {
+  /// route names. `findPhone` returns which of the resolvers is the phone.
+  public init?(
+    dnsStatus: Data, dnsConfig: Data, dnsQuery: Data, status: Data, token: String, findPhone: ([String]) -> String?
+  ) {
     guard Self.fields(of: dnsStatus, areIn: DNSStatus.knownFields), Self.fields(of: dnsConfig, areIn: DNSConfig.knownFields),
       let dns = try? JSONDecoder().decode(DNSStatus.self, from: dnsStatus),
       let config = try? JSONDecoder().decode(DNSConfig.self, from: dnsConfig),
@@ -37,10 +44,11 @@ public struct TailscaleDNSConfiguration: Codable, Equatable, Sendable {
     let others = [tailnet.MagicDNSSuffix ?? ""] + (dns.SearchDomains ?? []) + (dns.CertDomains ?? [])
       + (dns.ExtraRecords ?? []).map(\.Name)
     version = Self.currentVersion
-    self.entries = entries
+    self.token = token
     // A split route for the root takes every name, just like a default resolver.
     hasDefaultResolvers = !(dns.Resolvers ?? []).isEmpty || routes.contains("")
     resolvers = (query.Resolvers ?? []).map(\.Addr)
+    phone = findPhone(resolvers)
     domains = Set(routes + others.map(DNS.normalizedDomain)).subtracting([""])
   }
 
