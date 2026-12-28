@@ -14,9 +14,12 @@ final class TailscaleDNSReporter {
   private static let settlingTime: Duration = .seconds(1)
 
   private var isCapturing = false
+  private var mayAskPhone: @MainActor () -> Bool = { false }
   private var reporting: Task<Void, Never>?
 
-  func start() {
+  /// While `mayAskPhone` returns false, the configuration counts as unknown.
+  func start(mayAskPhone: @escaping @MainActor () -> Bool) {
+    self.mayAskPhone = mayAskPhone
     NotificationCenter.default.addObserver(forName: .NEVPNStatusDidChange, object: nil, queue: .main) { [weak self] note in
       let status = (note.object as? NEVPNConnection)?.status
       MainActor.assumeIsolated { self?.statusDidChange(status) }
@@ -50,7 +53,7 @@ final class TailscaleDNSReporter {
         var wasRefused = false
         // The token comes first, so if anything changes while the tool runs, the extension refuses the result.
         if let session = await Self.session(), let token = await Self.send(Data(), to: session) {
-          let configuration = await TailscaleCLI.dnsConfiguration(token: token)
+          let configuration = mayAskPhone() ? await TailscaleCLI.dnsConfiguration(token: token) : nil
           guard !Task.isCancelled else { return }
           let message = configuration?.message ?? TailscaleDNSConfiguration.unknownMessage
           let currentToken = await Self.send(message, to: session)
