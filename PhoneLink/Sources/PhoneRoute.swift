@@ -84,13 +84,8 @@ public final class PhoneRoute: @unchecked Sendable {
 
   private static func checkUSB() -> (PhoneLinkDiagnosis.USBState, Int?) {
     do {
-      let deviceID = try USBMux.firstUSBDeviceID()
-      do {
-        close(try USBMux.connect(deviceID: deviceID, port: Self.phonePort))
-        return (.found(proxyAnswers: true), deviceID)
-      } catch {
-        return (.found(proxyAnswers: false), deviceID)
-      }
+      let (deviceID, answers) = try USBMux.findDevice(answeringOn: Self.phonePort)
+      return (.found(proxyAnswers: answers), deviceID)
     } catch let error as LinkError where error.kind == .noUSBDevice {
       return (.notFound, nil)
     } catch {

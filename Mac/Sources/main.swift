@@ -42,7 +42,7 @@ func fail(_ message: String) -> Never {
 let remotePort: UInt16 = 11080
 let connectUpstream: () throws -> Int32
 
-if via == "usb" || (via == "auto" && host == nil), let deviceID = try? USBMux.firstUSBDeviceID() {
+if via == "usb" || (via == "auto" && host == nil), let deviceID = try? USBMux.findDevice(answeringOn: remotePort).deviceID {
   via = "usb"
   connectUpstream = { try USBMux.connect(deviceID: deviceID, port: remotePort) }
 } else if via == "usb" {

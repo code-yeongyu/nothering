@@ -3,17 +3,36 @@ import Foundation
 
 /// Minimal client for macOS `usbmuxd`, which tunnels TCP connections to ports on a USB-attached iPhone.
 public enum USBMux {
-  public static func firstUSBDeviceID() throws -> Int {
+  /// Finds the USB device whose `port` answers. An iPad or a second iPhone can be attached too, and usbmuxd lists them in any order.
+  public static func findDevice(answeringOn port: UInt16) throws -> (deviceID: Int, answers: Bool) {
+    try chooseDevice(from: usbDeviceIDs()) { deviceID in
+      guard let fd = try? connect(deviceID: deviceID, port: port) else { return false }
+      Darwin.close(fd)
+      return true
+    }
+  }
+
+  /// Falls back to the first device when none answers, so callers can still tell that something is attached.
+  static func chooseDevice(from deviceIDs: [Int], answers: (Int) -> Bool) throws -> (deviceID: Int, answers: Bool) {
+    guard let first = deviceIDs.first else {
+      throw LinkError("no iPhone connected over USB", kind: .noUSBDevice)
+    }
+    if let answering = deviceIDs.first(where: answers) {
+      return (answering, true)
+    }
+    return (first, false)
+  }
+
+  private static func usbDeviceIDs() throws -> [Int] {
     let fd = try openSocket()
     defer { Darwin.close(fd) }
     let reply = try exchange(fd, ["MessageType": "ListDevices"])
-    for device in reply["DeviceList"] as? [[String: Any]] ?? [] {
+    let devices = reply["DeviceList"] as? [[String: Any]] ?? []
+    return devices.compactMap { device in
       let properties = device["Properties"] as? [String: Any]
-      if properties?["ConnectionType"] as? String == "USB", let id = device["DeviceID"] as? Int {
-        return id
-      }
+      guard properties?["ConnectionType"] as? String == "USB" else { return nil }
+      return device["DeviceID"] as? Int
     }
-    throw LinkError("no iPhone connected over USB", kind: .noUSBDevice)
   }
 
   /// Returns a socket connected to `port` on the device; after the handshake it is a plain byte stream.
