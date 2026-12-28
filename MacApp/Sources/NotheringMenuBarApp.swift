@@ -30,6 +30,7 @@ struct NotheringMenuBarApp: App {
     controller.checkExtension()
     _controller = State(initialValue: controller)
     AppDelegate.controller = controller
+    TailscaleDNSReporter.shared.start()
   }
 
   var body: some Scene {
