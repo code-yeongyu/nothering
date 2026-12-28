@@ -72,17 +72,21 @@ final class ExtensionController: NSObject {
     try? await requests.remove {
       await self.loading?.value
       self.status = .removingExtension
-      self.manager?.connection.stopVPNTunnel()
-      try? await self.manager?.removeFromPreferences()
-      self.manager = nil
-      let dnsProxy = NEDNSProxyManager.shared()
-      try? await dnsProxy.loadFromPreferences()
-      try await dnsProxy.removeFromPreferences()
+      try await self.deleteConfigurations()
     }.value
     let request = OSSystemExtensionRequest.deactivationRequest(forExtensionWithIdentifier: Self.extensionIdentifier, queue: .main)
     request.delegate = self
     removalRequest = ObjectIdentifier(request)
     OSSystemExtensionManager.shared.submitRequest(request)
+  }
+
+  private func deleteConfigurations() async throws {
+    manager?.connection.stopVPNTunnel()
+    try? await manager?.removeFromPreferences()
+    manager = nil
+    let dnsProxy = NEDNSProxyManager.shared()
+    try? await dnsProxy.loadFromPreferences()
+    try await dnsProxy.removeFromPreferences()
   }
 
   private func removalFinished(needsRestart: Bool = false) {
@@ -119,7 +123,14 @@ final class ExtensionController: NSObject {
   }
 
   private func foundProperties(_ properties: [OSSystemExtensionProperties]) {
-    if requests.extensionFound(isUninstalling: properties.map(\.isUninstalling)) { turnOff() }
+    if requests.extensionFound(isUninstalling: properties.map(\.isUninstalling)) {
+      manager?.connection.stopVPNTunnel()
+      requests.discard {
+        await self.loading?.value
+        defer { self.refreshStatus() }
+        try await self.deleteConfigurations()
+      }
+    }
     let current = properties.filter { !$0.isUninstalling }
     if current.contains(where: \.isEnabled) {
       requests.extensionActivated()

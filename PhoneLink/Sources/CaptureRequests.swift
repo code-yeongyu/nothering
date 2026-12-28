@@ -72,9 +72,16 @@ public final class CaptureRequests {
   /// Deletes the configurations. The removal lasts until `removalFinished`, once the extension's uninstall ended.
   public func remove(_ remove: @escaping @MainActor () async throws -> Void) -> Task<Void, Error> {
     removal = .running
+    return discard(remove)
+  }
+
+  /// Deletes the configurations without waiting for an uninstall: one from an earlier launch already deleted them,
+  /// so they can only come from a turn-on before `extensionFound`.
+  @discardableResult
+  public func discard(_ delete: @escaping @MainActor () async throws -> Void) -> Task<Void, Error> {
     _ = next()
     return changes.enqueue {
-      try await remove()
+      try await delete()
       self.isRemoved = true
     }
   }
@@ -87,7 +94,7 @@ public final class CaptureRequests {
 
   /// Picks up an uninstall from an earlier launch that still waits for a restart: every version macOS lists is
   /// uninstalling. After an update, only the old one is, next to the version in use. Returns whether this is news,
-  /// and capture must be turned off in case it started before macOS answered.
+  /// and capture must be stopped and its configurations discarded in case it was turned on before macOS answered.
   public func extensionFound(isUninstalling versions: [Bool]) -> Bool {
     defer { lookupCompleted() }
     guard removal == nil, !versions.isEmpty, versions.allSatisfy({ $0 }) else { return false }

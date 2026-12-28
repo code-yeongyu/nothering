@@ -124,20 +124,43 @@ import Testing
     #expect(starts == 1)
   }
 
-  @Test func findingOnlyAnUninstallingExtensionTurnsOffCaptureThatAlreadyStarted() async throws {
+  @Test func findingOnlyAnUninstallingExtensionDiscardsCaptureThatAlreadyStarted() async throws {
     let requests = CaptureRequests()
-    var isOn = false
-    var disables = 0
-    let disable: @MainActor () -> Void = {
-      disables += 1
-      isOn = false
+    var configuration: String?
+    var discards = 0
+    let discard: @MainActor () -> Void = {
+      discards += 1
+      configuration = nil
     }
-    try await requests.turnOn(configure: {}, start: { isOn = true }).value
+    try await requests.turnOn(configure: {}, start: { configuration = "on" }).value
     for _ in 1...2 where requests.extensionFound(isUninstalling: [true]) {
-      try await requests.turnOff(disable: disable).value
+      try await requests.discard(discard).value
     }
-    #expect(!isOn)
-    #expect(disables == 1)
+    #expect(discards == 1)
+    // Saving a disabled configuration would create it again.
+    try await requests.turnOff { configuration = "off" }.value
+    #expect(configuration == nil)
+    // The uninstall already ended for this app, so nothing would ever end a removal started here.
+    #expect(!requests.isRemoving)
+  }
+
+  @Test func findingOnlyAnUninstallingExtensionDiscardsWhatATurnOnIsStillSaving() async throws {
+    let requests = CaptureRequests()
+    let save = HeldSave()
+    var isConfigured = false
+    var starts = 0
+    let on = requests.turnOn(configure: {
+      await save.hold()
+      isConfigured = true
+    }, start: { starts += 1 })
+    await save.started()
+    #expect(requests.extensionFound(isUninstalling: [true]))
+    let discarding = requests.discard { isConfigured = false }
+    try save.finish()
+    try await on.value
+    try await discarding.value
+    #expect(starts == 0)
+    #expect(!isConfigured)
   }
 
   @Test(arguments: [[], [false], [true, false]])
