@@ -17,6 +17,9 @@ public final class PhoneRoute: @unchecked Sendable {
   private var hotspotGateway: String?
   private var storedPreference = PhoneLinkDiagnosis.Preference.auto
   private var preferenceRevision: UInt64 = 0
+  /// Number refreshes in the order they start, to tell which one the cached route came from.
+  private var startedRefreshes: UInt64 = 0
+  private var cachedRefresh: UInt64 = 0
   private var storedIsOnExpensiveWiFi = false
   private let probeUSB: @Sendable () -> (PhoneLinkDiagnosis.USBState, Int?)
   private let probeHotspot: @Sendable () -> HotspotProbe?
@@ -58,7 +61,10 @@ public final class PhoneRoute: @unchecked Sendable {
 
   @discardableResult
   public func refresh() -> RefreshResult? {
-    let (preference, revision) = lock.withLock { (storedPreference, preferenceRevision) }
+    let (preference, revision, number) = lock.withLock {
+      startedRefreshes &+= 1
+      return (storedPreference, preferenceRevision, startedRefreshes)
+    }
     let (usb, deviceID) = preference == .hotspot ? (.notFound, nil) : probeUSB()
     let shouldProbeHotspot = preference != .usb && !usb.answers
     let hotspotProbe = shouldProbeHotspot ? probeHotspot() : nil
@@ -72,8 +78,12 @@ public final class PhoneRoute: @unchecked Sendable {
         )
       } ?? .notFound
       let diagnosis = PhoneLinkDiagnosis.evaluate(preference: preference, usb: usb, hotspot: hotspot)
-      usbDeviceID = diagnosis.link == .usb ? deviceID : nil
-      hotspotGateway = diagnosis.link == .hotspot ? hotspotProbe?.gateway : nil
+      // Refreshes overlap, so a slow miss can end after a newer refresh already found the phone.
+      if number > cachedRefresh {
+        cachedRefresh = number
+        usbDeviceID = diagnosis.link == .usb ? deviceID : nil
+        hotspotGateway = diagnosis.link == .hotspot ? hotspotProbe?.gateway : nil
+      }
       return RefreshResult(diagnosis: diagnosis, preferenceRevision: revision)
     }
   }
