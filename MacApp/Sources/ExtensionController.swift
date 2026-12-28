@@ -2,6 +2,7 @@ import AppKit
 import Foundation
 import NetworkExtension
 import Observation
+import PhoneLink
 import SystemExtensions
 
 /// Installs the proxy system extension and turns the transparent proxy configuration on and off.
@@ -44,7 +45,9 @@ final class ExtensionController: NSObject {
   }
   private var manager: NETransparentProxyManager?
   private var loading: Task<Void, Never>?
-  private var isRemoving = false
+  /// Every request saves the same configurations, so overlapping ones could undo each other.
+  private let requests = CaptureRequests()
+  private var removalRequest: ObjectIdentifier?
   private var propertiesRequest: ObjectIdentifier?
   private var isWatchingApproval = false
 
@@ -64,18 +67,27 @@ final class ExtensionController: NSObject {
 
   /// Turns capture off, deletes both proxy configurations, and uninstalls the system extension.
   func removeExtension() async {
-    await loading?.value
-    status = .removingExtension
-    manager?.connection.stopVPNTunnel()
-    try? await manager?.removeFromPreferences()
-    manager = nil
-    let dnsProxy = NEDNSProxyManager.shared()
-    try? await dnsProxy.loadFromPreferences()
-    try? await dnsProxy.removeFromPreferences()
-    isRemoving = true
+    // A second uninstall request would replace the first, whose failure would then end the removal too early.
+    guard !requests.isRemoving else { return }
+    try? await requests.remove {
+      await self.loading?.value
+      self.status = .removingExtension
+      self.manager?.connection.stopVPNTunnel()
+      try? await self.manager?.removeFromPreferences()
+      self.manager = nil
+      let dnsProxy = NEDNSProxyManager.shared()
+      try? await dnsProxy.loadFromPreferences()
+      try await dnsProxy.removeFromPreferences()
+    }.value
     let request = OSSystemExtensionRequest.deactivationRequest(forExtensionWithIdentifier: Self.extensionIdentifier, queue: .main)
     request.delegate = self
+    removalRequest = ObjectIdentifier(request)
     OSSystemExtensionManager.shared.submitRequest(request)
+  }
+
+  private func removalFinished(needsRestart: Bool = false) {
+    removalRequest = nil
+    requests.removalFinished(needsRestart: needsRestart)
   }
 
   /// Looks up the extension's state without activating it, so launching never triggers the system's approval alert.
@@ -107,8 +119,10 @@ final class ExtensionController: NSObject {
   }
 
   private func foundProperties(_ properties: [OSSystemExtensionProperties]) {
+    if requests.extensionFound(isUninstalling: properties.map(\.isUninstalling)) { turnOff() }
     let current = properties.filter { !$0.isUninstalling }
     if current.contains(where: \.isEnabled) {
+      requests.extensionActivated()
       let wasApproving = needsApproval || isWatchingApproval
       isWatchingApproval = false
       needsApproval = false
@@ -137,13 +151,27 @@ final class ExtensionController: NSObject {
 
   func turnOff() {
     manager?.connection.stopVPNTunnel()
-    Task { try? await setDNSProxyEnabled(false) }
+    requests.turnOff {
+      // While the saved configuration is still loading, there was no tunnel to stop above.
+      await self.loading?.value
+      self.manager?.connection.stopVPNTunnel()
+      try await self.setDNSProxyEnabled(false)
+    }
+  }
+
+  /// Turns capture off when the iPhone goes away, including a turn-on that is still saving. Leaves it alone
+  /// when it's already off.
+  func turnOffAutomatically() {
+    guard isRunning || requests.isTurningOn else { return }
+    turnOff()
   }
 
   /// A DNS proxy has no start/stop; it runs whenever its (system-wide, single) configuration is enabled.
   private func setDNSProxyEnabled(_ enabled: Bool) async throws {
     let manager = NEDNSProxyManager.shared()
     try await manager.loadFromPreferences()
+    // Turning off has nothing to disable before the first turn-on, and saving would create a configuration.
+    guard enabled || manager.providerProtocol != nil else { return }
     let configuration = NEDNSProxyProviderProtocol()
     configuration.providerBundleIdentifier = Self.extensionIdentifier
     manager.providerProtocol = configuration
@@ -155,18 +183,21 @@ final class ExtensionController: NSObject {
   /// Turns capture on for the auto turn-on option. Skipped until the user has turned it on by hand once,
   /// since the first time macOS asks to allow the proxy configurations.
   func turnOnAutomatically() async {
-    await loading?.value
-    guard hasTurnedOn, !isRunning else { return }
-    await turnOn()
+    guard hasTurnedOn, !requests.isTurningOn else { return }
+    await turnOn(isAutomatic: true)
   }
 
-  func turnOn() async {
-    // Waiting for the saved configuration keeps an early turn-on from saving a duplicate one.
-    await loading?.value
+  func turnOn(isAutomatic: Bool = false) async {
     do {
-      let manager = try await configuredManager()
-      try manager.connection.startVPNTunnel()
-      try await setDNSProxyEnabled(true)
+      try await requests.turnOn(isAutomatic: isAutomatic) { () -> NETransparentProxyManager? in
+        // Waiting for the saved configuration keeps an early turn-on from saving a duplicate one.
+        await self.loading?.value
+        if isAutomatic, self.isRunning { return nil }
+        return try await self.configuredManager()
+      } start: { manager in
+        try manager.connection.startVPNTunnel()
+        try await self.setDNSProxyEnabled(true)
+      }.value
     } catch {
       status = .error(error.localizedDescription)
     }
@@ -237,8 +268,10 @@ extension ExtensionController: OSSystemExtensionRequestDelegate {
     let id = ObjectIdentifier(request)
     Task { @MainActor in
       guard id != propertiesRequest else { return }
-      isExtensionInstalled = !isRemoving && result == .completed
-      isRemoving = false
+      let isRemoval = id == removalRequest
+      isExtensionInstalled = !isRemoval && result == .completed
+      if isRemoval { removalFinished(needsRestart: result == .willCompleteAfterReboot) }
+      if isExtensionInstalled { requests.extensionActivated() }
       needsApproval = false
       isWatchingApproval = false
       refreshStatus()
@@ -249,10 +282,13 @@ extension ExtensionController: OSSystemExtensionRequestDelegate {
   nonisolated func request(_ request: OSSystemExtensionRequest, didFailWithError error: Error) {
     let id = ObjectIdentifier(request)
     Task { @MainActor in
-      guard id != propertiesRequest else { return }
+      guard id != propertiesRequest else {
+        requests.lookupCompleted()
+        return
+      }
       // A failed removal leaves the extension installed.
-      isExtensionInstalled = isRemoving
-      isRemoving = false
+      isExtensionInstalled = requests.isRemoving
+      if id == removalRequest { removalFinished() }
       isWatchingApproval = false
       needsApproval = false
       status = .error(error.localizedDescription)

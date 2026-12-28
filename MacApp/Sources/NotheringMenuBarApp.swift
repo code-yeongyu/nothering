@@ -20,8 +20,8 @@ struct NotheringMenuBarApp: App {
       Task {
         if isReachable {
           await controller?.turnOnAutomatically()
-        } else if controller?.isRunning == true {
-          controller?.turnOff()
+        } else {
+          controller?.turnOffAutomatically()
         }
       }
     }
