@@ -1,3 +1,5 @@
-Nothering is now available in Korean and Japanese. Set the iPhone or Mac language to Korean or Japanese and check that every screen reads correctly.
-Mac: traffic going through any VPN, not just Tailscale, now stays on its tunnel. Connect a VPN on the Mac and check that its hosts still load.
-Mac: reconnects to the iPhone more reliably after the USB or Personal Hotspot link changes. Unplug the cable or switch to Personal Hotspot while browsing and check that the connection recovers.
+Mac: capture no longer turns off after one slow response from the iPhone. Browse over Personal Hotspot for a while and check that capture stays on.
+Mac: public sites now load through the iPhone when Tailscale handles all DNS. Connect Tailscale and check that both public sites and Tailscale hosts load.
+Mac: finds the iPhone when another USB device, such as an iPad, is also plugged in.
+Mac: turning capture on and off quickly now always ends in the state you chose last.
+Nothing new to test in the iPhone app, just check that the proxy still connects.

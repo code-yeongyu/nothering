@@ -1,2 +1,1 @@
-Nothering is now available in Korean and Japanese.
 Bug fixes and improvements.
