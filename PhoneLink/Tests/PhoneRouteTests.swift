@@ -95,6 +95,35 @@ import Testing
     #expect(try connectionResult.get() == 7)
   }
 
+  @Test func keepsTheRouteOfANewerRefreshWhenAnOlderOneMissesLate() async throws {
+    let hotspotStarted = DispatchSemaphore(value: 0)
+    let finishHotspot = DispatchSemaphore(value: 0)
+    let firstProbe = Mutex(true)
+    let route = PhoneRoute(
+      probeUSB: { (.notFound, nil) },
+      probeHotspot: {
+        let isFirstProbe = firstProbe.withLock { first in
+          defer { first = false }
+          return first
+        }
+        guard isFirstProbe else { return (true, true, "hotspot") }
+        hotspotStarted.signal()
+        _ = finishHotspot.wait(timeout: .now() + 5)
+        return (false, true, "hotspot")
+      }
+    )
+    defer { finishHotspot.signal() }
+    let lateRefresh = Task.detached { route.refresh() }
+    try #require(await waitForProbe(hotspotStarted))
+
+    #expect(route.refresh()?.diagnosis.link == .hotspot)
+    finishHotspot.signal()
+    let late = await lateRefresh.value
+
+    #expect(late?.diagnosis.link == PhoneLinkDiagnosis.Transport.none)
+    #expect(route.cachedRoute.gateway == "hotspot")
+  }
+
   @Test func usesTheLatestExpensiveWiFiFlagAfterProbingTheHotspot() async throws {
     let hotspotStarted = DispatchSemaphore(value: 0)
     let finishHotspot = DispatchSemaphore(value: 0)
