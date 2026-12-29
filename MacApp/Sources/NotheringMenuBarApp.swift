@@ -30,6 +30,11 @@ struct NotheringMenuBarApp: App {
     controller.checkExtension()
     _controller = State(initialValue: controller)
     AppDelegate.controller = controller
+    TailscaleDNSReporter.shared.start {
+      // The phone's proxy stops once its last client leaves. Asking over the hotspot in USB mode without a cable
+      // would make the Mac that client for a moment, once a minute.
+      forwarder.preference != .usb || forwarder.link == .usb
+    }
   }
 
   var body: some Scene {

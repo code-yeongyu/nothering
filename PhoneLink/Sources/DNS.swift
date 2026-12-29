@@ -74,15 +74,51 @@ public enum DNS {
 
   /// Whether a query goes through the phone rather than to the server it was sent to. Tailnet names and
   /// resolvers the Mac set up for itself stay put: one on this Mac (WARP's 127.0.2.2, NextDNS, dnsmasq)
-  /// or one it reaches through a VPN tunnel knows names public DNS would answer wrong.
+  /// or one it reaches through a VPN tunnel knows names public DNS would answer wrong. The exception is a
+  /// name Tailscale is known to only pass on to an iPhone's hotspot, unless public resolvers are behind the
+  /// tunnel too: an exit node is meant to carry those lookups. Any other network's resolver may know names
+  /// of its own.
   public static func resolvesThroughPhone(
-    _ name: String, server: Data?, phoneReachable: Bool, routes: (Data) -> Bool = VPN.routesThroughTunnel
+    _ name: String, server: Data?, phoneReachable: Bool, routes: (Data) -> Bool = VPN.routesThroughTunnel,
+    tailscaleDomains: (Data) -> Set<String>? = TailscaleResolver.shared.ownDomains
   ) -> Bool {
     guard phoneReachable, !isTailscaleName(name) else { return false }
     guard let server else { return true }
     // `IPv4Address.isLoopback` only matches 127.0.0.1, and local resolvers listen across 127.0.0.0/8.
     let isLoopback = server.count == 4 ? server.first == 127 : server == Data([UInt8](repeating: 0, count: 15) + [1])
-    return !isLoopback && !routes(server)
+    guard !isLoopback else { return false }
+    guard routes(server) else { return true }
+    guard !isHandledByTailscale(name), !isName(name, under: localDomains), let domains = tailscaleDomains(server)
+    else { return false }
+    return !isName(name, under: domains) && !routes(publicResolver)
+  }
+
+  /// 1.1.1.1, the first resolver asked through the phone.
+  private static let publicResolver = Data([1, 1, 1, 1])
+
+  /// Domains whose names mustn't leave the local network: `arpa` covers `home.arpa` (RFC 8375),
+  /// `resolver.arpa` (RFC 9462) and reverse lookups, which include Tailscale's own addresses. The others are
+  /// from RFC 6761 and RFC 6762, and `internal`, which is set aside for private use.
+  private static let localDomains: Set<String> = ["arpa", "test", "localhost", "invalid", "local", "internal"]
+
+  /// Whether Tailscale's resolver answers or refuses `name` itself in every tailnet: the name it
+  /// gives its own address, Tor names, addresses written as names (`10-0-0-1-via-7.tailscale.net`), and
+  /// the queries macOS sends to look for Bonjour domains.
+  private static func isHandledByTailscale(_ name: String) -> Bool {
+    let labels = name.split(separator: ".")
+    let browsesBonjour = labels.count > 2 && ["b", "db", "r", "dr", "lb"].contains(labels[0]) && labels[1...2] == ["_dns-sd", "_udp"]
+    return browsesBonjour || name == "magicdns.localhost-tailscale-daemon"
+      || isName(name, under: ["onion", "tailscale.net"])
+  }
+
+  /// Whether `name` is one of the normalized `domains` or inside one.
+  private static func isName(_ name: String, under domains: Set<String>) -> Bool {
+    domains.contains { name == $0 || name.hasSuffix("." + $0) }
+  }
+
+  /// A domain the way `queryName` writes names: lowercased, without the trailing dot.
+  static func normalizedDomain(_ domain: String) -> String {
+    domain.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "."))
   }
 
   /// Names only Tailscale's MagicDNS can answer: tailnet domains and single-label short names.

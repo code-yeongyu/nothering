@@ -56,6 +56,11 @@ final class TransparentProxyProvider: NETransparentProxyProvider, NEAppProxyUDPF
     completionHandler()
   }
 
+  /// The menu bar app sends what it learned about Tailscale's DNS configuration.
+  override func handleAppMessage(_ messageData: Data, completionHandler: ((Data?) -> Void)? = nil) {
+    completionHandler?(Data(TailscaleResolver.shared.receive(messageData).utf8))
+  }
+
   override func handleNewFlow(_ flow: NEAppProxyFlow) -> Bool {
     // Returning false lets macOS connect the flow directly, so the Mac keeps working without the phone.
     guard reachability.isReachable else { return false }
