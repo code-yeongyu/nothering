@@ -54,25 +54,35 @@ final class PhoneForwarder {
     didSet {
       UserDefaults.standard.set(preference.rawValue, forKey: Self.preferenceKey)
       route.preference = preference.diagnosisPreference
+      autoTurnOnDetector.modeChanged(now: ProcessInfo.processInfo.systemUptime)
+      cancelRecheck()
       refreshLink()
     }
   }
   var autoTurnOn = UserDefaults.standard.bool(forKey: autoTurnOnKey) {
-    didSet { UserDefaults.standard.set(autoTurnOn, forKey: Self.autoTurnOnKey) }
+    didSet {
+      UserDefaults.standard.set(autoTurnOn, forKey: Self.autoTurnOnKey)
+      autoTurnOnDetector.setEnabled(autoTurnOn, now: ProcessInfo.processInfo.systemUptime)
+      if !autoTurnOn { cancelRecheck() }
+    }
   }
-  /// Called with `true` when the iPhone's proxy becomes reachable and `false` when it goes away, while
-  /// `autoTurnOn` is set. Fires only on transitions, so a manual toggle sticks until the next one.
+  /// Called with `true` when the iPhone's proxy becomes reachable and `false` when two checks in a row
+  /// find it gone, while `autoTurnOn` is set. Fires only on transitions, so a manual toggle sticks until
+  /// the next one.
   @ObservationIgnored var onAutoTurnOn: ((Bool) -> Void)?
   private var forwarder: LocalForwarder?
   private var monitor: Timer?
+  private var recheckTimer: Timer?
   private var statsTimer: Timer?
   private let route = PhoneRoute()
   private let pathMonitor = NWPathMonitor()
   private let events = PhoneEventListener()
   private var quitDetector = PhoneQuitDetector()
+  private var autoTurnOnDetector = AutoTurnOnDetector()
 
   func start() {
     route.preference = preference.diagnosisPreference
+    autoTurnOnDetector.setEnabled(autoTurnOn, now: ProcessInfo.processInfo.systemUptime)
     let route = route
     let forwarder = LocalForwarder(port: Self.port) { try route.connect() }
     do {
@@ -104,23 +114,51 @@ final class PhoneForwarder {
   /// idle hotspot clients while the phone is locked.
   private func refreshLink() {
     let route = route
+    let startedAt = ProcessInfo.processInfo.systemUptime
     Task.detached {
       guard let result = route.refresh() else { return }
       await MainActor.run {
-        guard route.isCurrent(result) else { return }
+        guard route.isCurrent(result), self.autoTurnOnDetector.accept(startedAt: startedAt) else { return }
         let previousLink = self.link
         let link = result.diagnosis.link.forwarderLink
-        let wasReachable = previousLink != .none
-        let isReachable = link != .none
         self.link = link
         self.detected = result.diagnosis.detected.forwarderLink
         self.hint = result.diagnosis.hint.map { Bundle.main.localizedString(forKey: $0, value: $0, table: nil) }
         self.trackPhoneProxy(previousLink: previousLink)
-        if self.autoTurnOn, wasReachable != isReachable {
-          self.onAutoTurnOn?(isReachable)
-        }
+        self.updateAutoTurnOn(refreshStartedAt: startedAt)
       }
     }
+  }
+
+  private func updateAutoTurnOn(refreshStartedAt startedAt: TimeInterval) {
+    let action = autoTurnOnDetector.refreshed(
+      isReachable: link != .none,
+      startedAt: startedAt,
+      now: ProcessInfo.processInfo.systemUptime
+    )
+    switch action {
+    case .turnOn: onAutoTurnOn?(true)
+    case .turnOff: onAutoTurnOn?(false)
+    case .checkAgain: scheduleRecheck()
+    case nil: break
+    }
+  }
+
+  /// Checks a missing link again soon instead of at the next `monitor` tick.
+  private func scheduleRecheck() {
+    guard recheckTimer == nil else { return }
+    let delay = AutoTurnOnDetector.recheckDelay
+    recheckTimer = Timer.scheduledTimer(withTimeInterval: delay, repeats: false) { [weak self] _ in
+      MainActor.assumeIsolated {
+        self?.recheckTimer = nil
+        self?.refreshLink()
+      }
+    }
+  }
+
+  private func cancelRecheck() {
+    recheckTimer?.invalidate()
+    recheckTimer = nil
   }
 
   private func trackPhoneProxy(previousLink: Link) {
