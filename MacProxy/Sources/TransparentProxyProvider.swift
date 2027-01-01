@@ -128,7 +128,7 @@ final class TransparentProxyProvider: NETransparentProxyProvider, NEAppProxyUDPF
     makeRelay: @escaping (RelaySocket, _ onClose: @escaping () -> Void) -> SessionRelay
   ) {
     let relays = relays
-    DispatchQueue.global().async { [logger] in
+    DispatchQueue.global().async { [logger, reachability] in
       let id = UUID()
       let fail = { (error: Error) in
         relays.remove(id)
@@ -140,6 +140,7 @@ final class TransparentProxyProvider: NETransparentProxyProvider, NEAppProxyUDPF
       do {
         socket = RelaySocket(fd: try TCP.connect(host: "127.0.0.1", port: Self.forwarderPort))
       } catch {
+        reachability.linkDidClose()
         return fail(error)
       }
       do {
@@ -147,6 +148,8 @@ final class TransparentProxyProvider: NETransparentProxyProvider, NEAppProxyUDPF
         try handshake(socket.fd)
       } catch {
         socket.discard()
+        // The forwarder closes the connection when it can't reach the phone.
+        if (error as? LinkError)?.kind == .closed { reachability.linkDidClose() }
         return fail(error)
       }
       socket.readerDidExit()

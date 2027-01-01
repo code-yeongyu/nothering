@@ -81,7 +81,7 @@ import Testing
 
   close(fds[1])
   let closed = #expect(throws: LinkError.self) { try SOCKS5.greet(fds[0]) }
-  #expect(closed?.kind == .generic)
+  #expect(closed?.kind == .closed)
 }
 
 /// Echoes one datagram at a time on 127.0.0.1 from a background thread.

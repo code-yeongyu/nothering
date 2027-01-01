@@ -14,6 +14,7 @@ final class PhoneReachability {
   private var reachable = false
   private var datagramsSupported = false
   private var consecutiveFailures = 0
+  private var isRechecking = false
   private var timer: DispatchSourceTimer?
 
   init(forwarderPort: UInt16) {
@@ -39,6 +40,22 @@ final class PhoneReachability {
   func stop() {
     timer?.cancel()
     timer = nil
+  }
+
+  /// Call when a relay found the link closed. That counts as one missed probe and starts another right away,
+  /// so a dead link is noticed without waiting for the timer, and a single dropped connection isn't enough.
+  func linkDidClose() {
+    let shouldProbe = lock.withLock {
+      guard reachable, !isRechecking else { return false }
+      isRechecking = true
+      consecutiveFailures = max(consecutiveFailures, 1)
+      return true
+    }
+    guard shouldProbe else { return }
+    DispatchQueue.global().async { [self] in
+      probe()
+      lock.withLock { isRechecking = false }
+    }
   }
 
   private func probe() {

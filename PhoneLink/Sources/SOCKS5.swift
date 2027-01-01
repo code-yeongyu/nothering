@@ -75,7 +75,7 @@ public enum SOCKS5 {
     var offset = 0
     while offset < bytes.count {
       let written = bytes.withUnsafeBytes { Darwin.write(fd, $0.baseAddress! + offset, bytes.count - offset) }
-      guard written > 0 else { throw LinkError("SOCKS5 write: \(String(cString: strerror(errno)))") }
+      guard written > 0 else { throw LinkError.socketFailed("SOCKS5 write") }
       offset += written
     }
   }
