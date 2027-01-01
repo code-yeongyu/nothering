@@ -92,7 +92,8 @@ final class PhoneForwarder {
       self.error = String(localized: "Forwarder: \(error.localizedDescription)")
     }
     refreshLink()
-    monitor = Timer.scheduledTimer(withTimeInterval: 10, repeats: true) { [weak self] _ in
+    // The iPhone turns its proxy off after 15 seconds without a new connection, so leave room for missed probes.
+    monitor = Timer.scheduledTimer(withTimeInterval: 4, repeats: true) { [weak self] _ in
       MainActor.assumeIsolated { self?.refreshLink() }
     }
     statsTimer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
