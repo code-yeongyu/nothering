@@ -56,7 +56,9 @@ public enum SOCKS5 {
   private static func request(_ fd: Int32, command: UInt8, address: [UInt8]) throws {
     try writeAll(fd, [0x05, command, 0x00] + address)
     let reply = try readExactly(fd, 4)
-    guard reply[1] == 0x00 else { throw LinkError("SOCKS5 command \(command) failed (code \(reply[1]))") }
+    guard reply[1] == 0x00 else {
+      throw LinkError("SOCKS5 command \(command) failed (code \(reply[1]))", replyCode: reply[1])
+    }
     switch reply[3] {
     case 0x01: _ = try readExactly(fd, 6)
     case 0x04: _ = try readExactly(fd, 18)

@@ -53,7 +53,8 @@ import Testing
 
     let fd = try TCP.connect(host: "127.0.0.1", port: port)
     defer { close(fd) }
-    #expect(throws: LinkError.self) { try SOCKS5.connect(fd, host: "127.0.0.1", port: 1) }
+    let refused = #expect(throws: LinkError.self) { try SOCKS5.connect(fd, host: "127.0.0.1", port: 1) }
+    #expect(refused?.replyCode == 5)
   }
 }
 

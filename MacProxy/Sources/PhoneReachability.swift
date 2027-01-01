@@ -9,7 +9,11 @@ import PhoneLink
 /// SOCKS5 greeting through it (the forwarder only answers once its upstream link is connected), and
 /// whether the phone's app is new enough to relay UDP.
 final class PhoneReachability {
+  /// Shared by both providers, so lookups go around a failing phone together with connections.
+  static let upstream = UpstreamHealth()
+
   private let forwarderPort: UInt16
+  private let queue = DispatchQueue(label: "app.nothering.reachability", qos: .userInitiated)
   private let lock = NSLock()
   private var reachable = false
   private var datagramsSupported = false
@@ -22,15 +26,15 @@ final class PhoneReachability {
   }
 
   var isReachable: Bool {
-    lock.withLock { reachable }
+    !Self.upstream.shouldBypass && lock.withLock { reachable }
   }
 
   var supportsDatagrams: Bool {
-    lock.withLock { reachable && datagramsSupported }
+    !Self.upstream.shouldBypass && lock.withLock { reachable && datagramsSupported }
   }
 
   func start() {
-    let timer = DispatchSource.makeTimerSource(queue: .global())
+    let timer = DispatchSource.makeTimerSource(queue: queue)
     timer.schedule(deadline: .now(), repeating: 1)
     timer.setEventHandler { [weak self] in self?.probe() }
     timer.resume()
@@ -52,7 +56,7 @@ final class PhoneReachability {
       return true
     }
     guard shouldProbe else { return }
-    DispatchQueue.global().async { [self] in
+    queue.async { [self] in
       probe()
       lock.withLock { isRechecking = false }
     }

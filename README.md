@@ -42,6 +42,7 @@ flowchart LR
 Nothering fails open — your Mac keeps working when the phone isn't around.
 
 - 🔌 **Phone unreachable** → flows and DNS go direct.
+- 📵 **Phone can't connect** → when the iPhone fails most connections, new ones go direct for 30 seconds.
 - 🏠 **Local networks** (RFC 1918, link-local, CGNAT, ULA, multicast) are never captured.
 - 🛡️ **Other VPNs / network extensions** are left alone — except Tailscale's TCP (control plane + DERP), so your tailnet keeps working when the network blocks WireGuard UDP. Tailnet DNS names resolve normally.
 

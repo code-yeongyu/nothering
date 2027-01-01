@@ -12,10 +12,13 @@ public struct LinkError: LocalizedError {
 
   public let message: String
   public let kind: Kind
+  /// The failure code the phone's SOCKS5 proxy replied with, if it did.
+  public let replyCode: UInt8?
 
-  public init(_ message: String, kind: Kind = .generic) {
+  public init(_ message: String, kind: Kind = .generic, replyCode: UInt8? = nil) {
     self.message = message
     self.kind = kind
+    self.replyCode = replyCode
   }
 
   public var errorDescription: String? { message }

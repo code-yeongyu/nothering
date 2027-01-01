@@ -4,6 +4,7 @@ import Network
 import NetworkExtension
 import os
 import PhoneLink
+import ProxyCore
 
 /// Answers DNS queries captured by the DNS proxy. Public names are resolved through the phone (tethered
 /// DNS is what carriers block first), over HTTPS or else TCP, falling over between public resolvers
@@ -16,6 +17,8 @@ enum DNSRelay {
     "https://1.1.1.1/dns-query", "https://8.8.8.8/dns-query", "1.1.1.1", "8.8.8.8", "9.9.9.9",
   ])
   private static let cache = DNSCache()
+  /// An asker retries after a few seconds, so older queries expire.
+  private static let workers = BlockingWorkers(maximumThreads: 64, maximumWait: 3)
 
   static func handle(
     _ flow: NEAppProxyUDPFlow, forwarderPort: UInt16, https: DNSOverHTTPS, reachability: PhoneReachability, logger: Logger
@@ -39,7 +42,7 @@ enum DNSRelay {
         return
       }
       for (query, server) in datagrams {
-        DispatchQueue.global().async {
+        workers.run {
           let viaPhone = DNS.resolvesThroughPhone(
             DNS.queryName(query) ?? "", server: server.addressData, phoneReachable: reachability.isReachable
           )
