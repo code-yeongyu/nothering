@@ -11,10 +11,19 @@ public final class ResolverFailover: @unchecked Sendable {
     self.resolvers = resolvers
   }
 
-  /// The first answer `attempt` gives, or nil when no resolver gave one.
-  public func firstAnswer<Answer>(_ attempt: (String) -> Answer?) -> Answer? {
+  /// Asks the resolvers through the phone. While connections go around the phone, only one is asked before
+  /// `directly`, so a phone that can't resolve either doesn't use up the asker's patience.
+  public func answer<Answer>(
+    isBypassing: Bool, viaPhone: (String) -> Answer?, directly: () -> Answer?
+  ) -> Answer? {
+    guard isBypassing else { return firstAnswer(viaPhone) }
+    return firstAnswer(attempts: 1, viaPhone) ?? directly()
+  }
+
+  /// The first answer `attempt` gives, or nil when none of the first `attempts` resolvers gave one.
+  public func firstAnswer<Answer>(attempts: Int = .max, _ attempt: (String) -> Answer?) -> Answer? {
     let start = lock.withLock { preferred }
-    for offset in resolvers.indices {
+    for offset in resolvers.indices.prefix(attempts) {
       let index = (start + offset) % resolvers.count
       if let answer = attempt(resolvers[index]) {
         lock.withLock { preferred = index }

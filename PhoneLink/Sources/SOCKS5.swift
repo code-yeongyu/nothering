@@ -9,6 +9,14 @@ public enum SOCKS5 {
   /// Nothering's event-stream command, `ProxyEvent.command` on the server side.
   private static let eventCommand: UInt8 = 0x84
 
+  /// Runs `handshake` on `fd` without letting it wait longer than `timeout` for any reply, then lets later
+  /// reads wait forever again.
+  public static func handshake(_ fd: Int32, timeout: TimeInterval, _ handshake: (Int32) throws -> Void) throws {
+    TCP.setReceiveTimeout(fd, seconds: timeout)
+    try handshake(fd)
+    TCP.setReceiveTimeout(fd, seconds: 0)
+  }
+
   /// Asks the proxy on the other end of `fd` to connect to `host:port`. `host` is sent as a
   /// domain name so the phone resolves it; IP literals work the same way.
   public static func connect(_ fd: Int32, host: String, port: UInt16) throws {

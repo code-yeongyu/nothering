@@ -24,6 +24,35 @@ import Testing
     #expect(tried == ["b", "c", "a"])
   }
 
+  @Test func asksThePhoneFirstWhileConnectionsBypassIt() {
+    // Connections fail, lookups through the phone work, and direct DNS is blocked.
+    let failover = ResolverFailover(["a", "b"])
+    let answer = failover.answer(isBypassing: true) { $0 } directly: { nil }
+    #expect(answer == "a")
+  }
+
+  @Test func goesDirectAfterOneFailedResolverWhileConnectionsBypassThePhone() {
+    let failover = ResolverFailover(["a", "b"])
+    var tried: [String] = []
+    let answer = failover.answer(isBypassing: true) { resolver -> String? in
+      tried.append(resolver)
+      return nil
+    } directly: { "direct" }
+    #expect(answer == "direct")
+    #expect(tried == ["a"])
+  }
+
+  @Test func neverGoesDirectOtherwise() {
+    let failover = ResolverFailover(["a", "b"])
+    var tried: [String] = []
+    let answer = failover.answer(isBypassing: false) { resolver -> String? in
+      tried.append(resolver)
+      return nil
+    } directly: { "direct" }
+    #expect(answer == nil)
+    #expect(tried == ["a", "b"])
+  }
+
   @Test func keepsThePreferredResolverWhenNoneAnswer() {
     let failover = ResolverFailover(["a", "b"])
     let _: String? = failover.firstAnswer { $0 == "b" ? $0 : nil }

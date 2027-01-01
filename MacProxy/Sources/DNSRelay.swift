@@ -47,7 +47,9 @@ enum DNSRelay {
             DNS.queryName(query) ?? "", server: server.addressData, phoneReachable: reachability.isReachable
           )
           let response = viaPhone
-            ? resolveViaPhone(query, forwarderPort: forwarderPort, https: https, reachability: reachability, logger: logger)
+            ? resolveViaPhone(
+              query, server: server, forwarderPort: forwarderPort, https: https, reachability: reachability, logger: logger
+            )
             : resolveDirectly(query, server: server, logger: logger)
           guard let response else { return }
           flow.writeDatagrams([(response, server)]) { _ in }
@@ -68,28 +70,31 @@ enum DNSRelay {
   }
 
   private static func resolveViaPhone(
-    _ query: Data, forwarderPort: UInt16, https: DNSOverHTTPS, reachability: PhoneReachability, logger: Logger
+    _ query: Data, server: Network.NWEndpoint, forwarderPort: UInt16, https: DNSOverHTTPS,
+    reachability: PhoneReachability, logger: Logger
   ) -> Data? {
     if let cached = cache.response(to: query) { return cached }
     let name = DNS.queryName(query)
-    let answer: Data? = resolvers.firstAnswer { resolver in
+    let answer = resolvers.answer(isBypassing: UpstreamHealth.phone.shouldBypass) { resolver -> Data? in
       do {
-        if let url = URL(string: resolver), url.scheme == "https" {
-          return try https.exchange(query, resolver: url)
+        let answer = if let url = URL(string: resolver), url.scheme == "https" {
+          try https.exchange(query, resolver: url)
+        } else {
+          try exchangeThroughPhone(query, resolver: resolver, forwarderPort: forwarderPort)
         }
-        return try exchangeThroughPhone(query, resolver: resolver, forwarderPort: forwarderPort)
+        cache.store(answer, for: query)
+        if let name {
+          ResolvedNames.phone.record(DNS.answerAddresses(answer), for: name)
+        }
+        return answer
       } catch {
         logger.error("DNS \(name ?? "?", privacy: .public) via \(resolver, privacy: .public) failed: \(error.localizedDescription, privacy: .public)")
         return nil
       }
+    } directly: {
+      resolveDirectly(query, server: server, logger: logger)
     }
-    if let answer {
-      cache.store(answer, for: query)
-      if let name {
-        ResolvedNames.phone.record(DNS.answerAddresses(answer), for: name)
-      }
-      return answer
-    }
+    if let answer { return answer }
     // With the link down, stay silent: the asker retries, and by then the phone counts as unreachable
     // and the retry goes direct. A SERVFAIL would end the lookup instead.
     guard isPhoneAnswering(forwarderPort: forwarderPort) else {
@@ -103,16 +108,16 @@ enum DNSRelay {
     let fd = try TCP.connect(host: "127.0.0.1", port: forwarderPort)
     defer { close(fd) }
     // A blocked resolver never replies to CONNECT, so don't let it hold up the next one.
-    setReceiveTimeout(fd, seconds: 2)
+    TCP.setReceiveTimeout(fd, seconds: 2)
     try SOCKS5.connect(fd, host: resolver, port: 53)
-    setReceiveTimeout(fd, seconds: 5)
+    TCP.setReceiveTimeout(fd, seconds: 5)
     return try DNS.exchangeOverTCP(fd, query: query)
   }
 
   private static func isPhoneAnswering(forwarderPort: UInt16) -> Bool {
     guard let fd = try? TCP.connect(host: "127.0.0.1", port: forwarderPort) else { return false }
     defer { close(fd) }
-    setReceiveTimeout(fd, seconds: 2)
+    TCP.setReceiveTimeout(fd, seconds: 2)
     return (try? SOCKS5.greet(fd)) != nil
   }
 
@@ -128,7 +133,7 @@ enum DNSRelay {
     let fd = socket(info.pointee.ai_family, SOCK_DGRAM, IPPROTO_UDP)
     guard fd >= 0 else { throw LinkError("DNS socket: \(String(cString: strerror(errno)))") }
     defer { close(fd) }
-    setReceiveTimeout(fd, seconds: 3)
+    TCP.setReceiveTimeout(fd, seconds: 3)
     // A connected socket keeps the reply "outbound" for the sandbox; recv on an unconnected one is denied.
     guard connect(fd, info.pointee.ai_addr, info.pointee.ai_addrlen) == 0 else {
       throw LinkError("DNS connect: \(String(cString: strerror(errno)))")
@@ -139,11 +144,6 @@ enum DNSRelay {
     let received = recv(fd, &response, response.count, 0)
     guard received > 0 else { throw LinkError("DNS receive: \(String(cString: strerror(errno)))") }
     return Data(response[0..<received])
-  }
-
-  private static func setReceiveTimeout(_ fd: Int32, seconds: Int) {
-    var timeout = timeval(tv_sec: seconds, tv_usec: 0)
-    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
   }
 }
 

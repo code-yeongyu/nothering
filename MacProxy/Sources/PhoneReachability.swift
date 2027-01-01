@@ -9,9 +9,6 @@ import PhoneLink
 /// SOCKS5 greeting through it (the forwarder only answers once its upstream link is connected), and
 /// whether the phone's app is new enough to relay UDP.
 final class PhoneReachability {
-  /// Shared by both providers, so lookups go around a failing phone together with connections.
-  static let upstream = UpstreamHealth()
-
   private let forwarderPort: UInt16
   private let queue = DispatchQueue(label: "app.nothering.reachability", qos: .userInitiated)
   private let lock = NSLock()
@@ -26,11 +23,11 @@ final class PhoneReachability {
   }
 
   var isReachable: Bool {
-    !Self.upstream.shouldBypass && lock.withLock { reachable }
+    lock.withLock { reachable }
   }
 
   var supportsDatagrams: Bool {
-    !Self.upstream.shouldBypass && lock.withLock { reachable && datagramsSupported }
+    lock.withLock { reachable && datagramsSupported }
   }
 
   func start() {
@@ -66,8 +63,7 @@ final class PhoneReachability {
     var result = false
     var datagrams = false
     if let fd = try? TCP.connect(host: "127.0.0.1", port: forwarderPort, timeout: 2) {
-      var timeout = timeval(tv_sec: 3, tv_usec: 0)
-      setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
+      TCP.setReceiveTimeout(fd, seconds: 3)
       result = (try? SOCKS5.greet(fd)) != nil
       datagrams = result && (try? SOCKS5.requestDatagramSession(fd)) != nil
       close(fd)
@@ -79,4 +75,10 @@ final class PhoneReachability {
       reachable = result || (reachable && consecutiveFailures < 2)
     }
   }
+}
+
+extension UpstreamHealth {
+  /// How the phone's own connections fare. Separate from reachability: lookups can still work through a
+  /// phone that fails connections.
+  static let phone = UpstreamHealth()
 }
