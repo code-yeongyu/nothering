@@ -20,6 +20,20 @@ public enum DNS {
 
   /// The IPv4 and IPv6 addresses (A and AAAA records) in a DNS response's answer section.
   public static func answerAddresses(_ message: Data) -> [Data] {
+    answers(message)
+      .filter { ($0.type == 1 && $0.data.count == 4) || ($0.type == 28 && $0.data.count == 16) }
+      .map(\.data)
+  }
+
+  /// How long a complete, successful response may be reused: the shortest TTL in its answer section.
+  /// Nil for errors, truncated responses and responses without answers.
+  static func timeToLive(_ message: Data) -> TimeInterval? {
+    let bytes = [UInt8](message)
+    guard bytes.count >= 12, bytes[2] & 0x02 == 0, bytes[3] & 0x0F == 0 else { return nil }
+    return answers(message).map(\.timeToLive).min()
+  }
+
+  private static func answers(_ message: Data) -> [(type: Int, timeToLive: TimeInterval, data: Data)] {
     let bytes = [UInt8](message)
     guard bytes.count >= 12 else { return [] }
     let questions = Int(bytes[4]) << 8 | Int(bytes[5])
@@ -29,19 +43,18 @@ public enum DNS {
       guard let end = skipName(bytes, from: index), end + 4 <= bytes.count else { return [] }
       index = end + 4
     }
-    var addresses: [Data] = []
+    var records: [(type: Int, timeToLive: TimeInterval, data: Data)] = []
     for _ in 0..<answers {
       guard let end = skipName(bytes, from: index), end + 10 <= bytes.count else { break }
       let type = Int(bytes[end]) << 8 | Int(bytes[end + 1])
       let length = Int(bytes[end + 8]) << 8 | Int(bytes[end + 9])
       let start = end + 10
       guard start + length <= bytes.count else { break }
-      if (type == 1 && length == 4) || (type == 28 && length == 16) {
-        addresses.append(Data(bytes[start..<start + length]))
-      }
+      let timeToLive = bytes[(end + 4)..<(end + 8)].reduce(0) { $0 << 8 | Int($1) }
+      records.append((type, TimeInterval(timeToLive), Data(bytes[start..<start + length])))
       index = start + length
     }
-    return addresses
+    return records
   }
 
   /// A SERVFAIL response to `query`, so the asker fails right away instead of waiting out its timeout.

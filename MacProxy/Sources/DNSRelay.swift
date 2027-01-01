@@ -5,26 +5,32 @@ import NetworkExtension
 import os
 import PhoneLink
 
-/// Answers DNS queries captured by the DNS proxy. Public names are resolved over TCP through the
-/// phone (tethered DNS is what carriers block first), falling over between public resolvers because
-/// a network can block any one of them; tailnet names, queries to a resolver on this Mac or behind a
+/// Answers DNS queries captured by the DNS proxy. Public names are resolved through the phone (tethered
+/// DNS is what carriers block first), over HTTPS or else TCP, falling over between public resolvers
+/// because a network can block any one of them; tailnet names, queries to a resolver on this Mac or behind a
 /// VPN tunnel (Cloudflare WARP, Tailscale split DNS), and everything while the phone is unreachable, go
 /// to the query's original server as usual.
 enum DNSRelay {
-  private static let resolvers = ResolverFailover(["1.1.1.1", "8.8.8.8", "9.9.9.9"])
+  /// The ones with a URL are asked over HTTPS, the others over TCP.
+  private static let resolvers = ResolverFailover([
+    "https://1.1.1.1/dns-query", "https://8.8.8.8/dns-query", "1.1.1.1", "8.8.8.8", "9.9.9.9",
+  ])
+  private static let cache = DNSCache()
 
-  static func handle(_ flow: NEAppProxyUDPFlow, forwarderPort: UInt16, reachability: PhoneReachability, logger: Logger) {
+  static func handle(
+    _ flow: NEAppProxyUDPFlow, forwarderPort: UInt16, https: DNSOverHTTPS, reachability: PhoneReachability, logger: Logger
+  ) {
     flow.open(withLocalFlowEndpoint: nil) { error in
       if let error {
         logger.error("DNS flow open failed: \(error.localizedDescription, privacy: .public)")
         return
       }
-      readQueries(flow, forwarderPort: forwarderPort, reachability: reachability, logger: logger)
+      readQueries(flow, forwarderPort: forwarderPort, https: https, reachability: reachability, logger: logger)
     }
   }
 
   private static func readQueries(
-    _ flow: NEAppProxyUDPFlow, forwarderPort: UInt16, reachability: PhoneReachability, logger: Logger
+    _ flow: NEAppProxyUDPFlow, forwarderPort: UInt16, https: DNSOverHTTPS, reachability: PhoneReachability, logger: Logger
   ) {
     flow.readDatagrams { datagrams, error in
       guard error == nil, let datagrams, !datagrams.isEmpty else {
@@ -37,21 +43,18 @@ enum DNSRelay {
           let viaPhone = DNS.resolvesThroughPhone(
             DNS.queryName(query) ?? "", server: server.addressData, phoneReachable: reachability.isReachable
           )
-          guard let response = resolve(query, server: server, viaPhone: viaPhone, forwarderPort: forwarderPort, logger: logger)
-          else { return }
+          let response = viaPhone
+            ? resolveViaPhone(query, forwarderPort: forwarderPort, https: https, reachability: reachability, logger: logger)
+            : resolveDirectly(query, server: server, logger: logger)
+          guard let response else { return }
           flow.writeDatagrams([(response, server)]) { _ in }
         }
       }
-      readQueries(flow, forwarderPort: forwarderPort, reachability: reachability, logger: logger)
+      readQueries(flow, forwarderPort: forwarderPort, https: https, reachability: reachability, logger: logger)
     }
   }
 
-  private static func resolve(
-    _ query: Data, server: Network.NWEndpoint, viaPhone: Bool, forwarderPort: UInt16, logger: Logger
-  ) -> Data? {
-    if viaPhone {
-      return resolveViaPhone(query, forwarderPort: forwarderPort, logger: logger)
-    }
+  private static func resolveDirectly(_ query: Data, server: Network.NWEndpoint, logger: Logger) -> Data? {
     do {
       guard case let .hostPort(host, port) = server else { return nil }
       return try exchangeOverUDP(query, host: host.addressString, port: port.rawValue)
@@ -61,10 +64,16 @@ enum DNSRelay {
     }
   }
 
-  private static func resolveViaPhone(_ query: Data, forwarderPort: UInt16, logger: Logger) -> Data? {
+  private static func resolveViaPhone(
+    _ query: Data, forwarderPort: UInt16, https: DNSOverHTTPS, reachability: PhoneReachability, logger: Logger
+  ) -> Data? {
+    if let cached = cache.response(to: query) { return cached }
     let name = DNS.queryName(query)
     let answer: Data? = resolvers.firstAnswer { resolver in
       do {
+        if let url = URL(string: resolver), url.scheme == "https" {
+          return try https.exchange(query, resolver: url)
+        }
         return try exchangeThroughPhone(query, resolver: resolver, forwarderPort: forwarderPort)
       } catch {
         logger.error("DNS \(name ?? "?", privacy: .public) via \(resolver, privacy: .public) failed: \(error.localizedDescription, privacy: .public)")
@@ -72,6 +81,7 @@ enum DNSRelay {
       }
     }
     if let answer {
+      cache.store(answer, for: query)
       if let name {
         ResolvedNames.phone.record(DNS.answerAddresses(answer), for: name)
       }
@@ -79,7 +89,11 @@ enum DNSRelay {
     }
     // With the link down, stay silent: the asker retries, and by then the phone counts as unreachable
     // and the retry goes direct. A SERVFAIL would end the lookup instead.
-    return isPhoneAnswering(forwarderPort: forwarderPort) ? DNS.serverFailure(for: query) : nil
+    guard isPhoneAnswering(forwarderPort: forwarderPort) else {
+      reachability.linkDidClose()
+      return nil
+    }
+    return DNS.serverFailure(for: query)
   }
 
   private static func exchangeThroughPhone(_ query: Data, resolver: String, forwarderPort: UInt16) throws -> Data {
