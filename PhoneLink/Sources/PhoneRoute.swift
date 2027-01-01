@@ -103,6 +103,11 @@ public final class PhoneRoute: @unchecked Sendable {
     }
   }
 
+  /// The hotspot gateway where the phone's proxy answers, or the preferred one if neither does.
+  public static func hotspotGateway() -> String? {
+    checkHotspot()?.gateway
+  }
+
   private static func checkHotspot() -> HotspotProbe? {
     checkHotspot(gateways: Hotspot.gatewayAddresses()) { gateway in
       guard let fd = try? TCP.connect(host: gateway, port: Self.phonePort, timeout: 1) else { return false }

@@ -9,16 +9,8 @@ public enum Hotspot {
 
   /// The phone's possible addresses on the hotspot: the classic gateway in 172.20.10.0/28, then the IPv6
   /// default gateway (e.g. `fe80::…%en0`). Either one can fail to answer while the other works.
-  public static func gatewayAddresses() -> [String] {
+  static func gatewayAddresses() -> [String] {
     gatewayAddresses(ipv4: gateway(family: "-inet"), ipv6: gateway(family: "-inet6"))
-  }
-
-  /// The phone's preferred address on the hotspot.
-  public static func gatewayAddress() throws -> String {
-    guard let address = gatewayAddresses().first else {
-      throw LinkError("no hotspot gateway; is the Mac joined to the iPhone's hotspot?")
-    }
-    return address
   }
 
   /// Default routes through anything but a physical interface are ignored: a VPN's `utun` isn't the phone.

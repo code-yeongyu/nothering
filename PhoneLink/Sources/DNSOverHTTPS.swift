@@ -40,12 +40,15 @@ public final class DNSOverHTTPS: Sendable {
 
     let result = Mutex<Result<Data, LinkError>>(.failure(LinkError("DNS over HTTPS timed out", kind: .timedOut)))
     let finished = DispatchSemaphore(value: 0)
-    let session = session.withLock { $0 }
-    let task = session.dataTask(with: request) { data, response, error in
-      result.withLock { $0 = Self.response(data, response, error) }
-      finished.signal()
+    // Starting a task on an invalidated session raises an exception, so `replace` has to wait.
+    let (session, task) = session.withLock { session in
+      let task = session.dataTask(with: request) { data, response, error in
+        result.withLock { $0 = Self.answer(to: query, data, response, error) }
+        finished.signal()
+      }
+      task.resume()
+      return (session, task)
     }
-    task.resume()
     if finished.wait(timeout: .now() + Self.timeout) == .timedOut { task.cancel() }
     do {
       return try query.prefix(2) + result.withLock { try $0.get() }.dropFirst(2)
@@ -55,13 +58,18 @@ public final class DNSOverHTTPS: Sendable {
     }
   }
 
-  private static func response(_ data: Data?, _ response: URLResponse?, _ error: Error?) -> Result<Data, LinkError> {
+  private static func answer(
+    to query: Data, _ data: Data?, _ response: URLResponse?, _ error: Error?
+  ) -> Result<Data, LinkError> {
     if let error { return .failure(LinkError("DNS over HTTPS: \(error.localizedDescription)")) }
-    let status = (response as? HTTPURLResponse)?.statusCode ?? 0
-    guard status == 200, let data, data.count >= 12 else {
+    let response = response as? HTTPURLResponse
+    let status = response?.statusCode ?? 0
+    guard status == 200, let data, DNS.isResponse(data, to: query) else {
       return .failure(LinkError("DNS over HTTPS: unexpected response (HTTP \(status))"))
     }
-    return .success(data)
+    // An HTTP cache on the way doesn't lower the TTLs itself (RFC 8484, section 5.1).
+    let age = response?.value(forHTTPHeaderField: "Age").flatMap(UInt32.init) ?? 0
+    return .success(DNS.aged(data, by: age))
   }
 
   /// Drops the connections of a session that failed, which may belong to a link that's gone. Lookups

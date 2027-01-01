@@ -19,7 +19,7 @@ import Testing
     let cache = DNSCache()
     let stored = response(timesToLive: [60])
     cache.store(stored, for: query(id: 1), now: 0)
-    #expect(cache.response(to: query(id: 2), now: 1) == Data([0, 2]) + stored.dropFirst(2))
+    #expect(cache.response(to: query(id: 2), now: 0) == Data([0, 2]) + stored.dropFirst(2))
     // Other flags, such as checking disabled, ask for a different response.
     #expect(cache.response(to: query(id: 2, flags: 0), now: 1) == nil)
   }
@@ -29,6 +29,12 @@ import Testing
     cache.store(response(timesToLive: [20, 5]), for: query(id: 1), now: 0)
     #expect(cache.response(to: query(id: 1), now: 4.9) != nil)
     #expect(cache.response(to: query(id: 1), now: 5) == nil)
+  }
+
+  @Test func returnsWhatIsLeftOfTheTTLs() {
+    let cache = DNSCache()
+    cache.store(response(timesToLive: [20, 5]), for: query(id: 1), now: 0)
+    #expect(cache.response(to: query(id: 1), now: 4) == response(timesToLive: [16, 1]))
   }
 
   @Test func capsLongTTLs() {
