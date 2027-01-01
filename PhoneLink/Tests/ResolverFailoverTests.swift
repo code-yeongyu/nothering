@@ -42,6 +42,25 @@ import Testing
     #expect(tried == ["a"])
   }
 
+  @Test func triesTheNextResolverOnARetryDuringABypass() {
+    let failover = ResolverFailover(["a", "b"])
+    let works: (String) -> String? = { $0 == "b" ? $0 : nil }
+    #expect(failover.answer(isBypassing: true, viaPhone: works, directly: { nil }) == nil)
+    #expect(failover.answer(isBypassing: true, viaPhone: works, directly: { nil }) == "b")
+    #expect(failover.answer(isBypassing: true, viaPhone: works, directly: { nil }) == "b")
+  }
+
+  @Test func lookupsThatFailTogetherMoveOnOnlyOnce() {
+    let failover = ResolverFailover(["a", "b", "c"])
+    let fail: (String) -> String? = { _ in nil }
+    _ = failover.answer(isBypassing: true) { resolver -> String? in
+      // Another lookup starts with the same resolver and fails first.
+      _ = failover.answer(isBypassing: true, viaPhone: fail, directly: { nil })
+      return nil
+    } directly: { nil }
+    #expect(failover.answer(isBypassing: true, viaPhone: { $0 }, directly: { nil }) == "b")
+  }
+
   @Test func neverGoesDirectOtherwise() {
     let failover = ResolverFailover(["a", "b"])
     var tried: [String] = []

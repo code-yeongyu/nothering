@@ -1,7 +1,7 @@
 import Foundation
 
 /// Tries resolvers in order, starting with the last one that answered, so one a network blocks only
-/// costs the lookups that find it out.
+/// costs the lookups that find it out. Attempts that stop short of the whole list leave the next one to start with.
 public final class ResolverFailover: @unchecked Sendable {
   private let resolvers: [String]
   private let lock = NSLock()
@@ -29,6 +29,10 @@ public final class ResolverFailover: @unchecked Sendable {
         lock.withLock { preferred = index }
         return answer
       }
+    }
+    // Unless another lookup moved on meanwhile: lookups that fail together mustn't skip one that works.
+    lock.withLock {
+      if preferred == start { preferred = (start + min(attempts, resolvers.count)) % resolvers.count }
     }
     return nil
   }
